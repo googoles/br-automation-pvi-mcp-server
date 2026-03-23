@@ -633,32 +633,7 @@ npm start
 # 4. The MCP server will auto-detect ARSim on localhost
 ```
 
-## GitHub Repository
 
-### Repository Name
-
-```
-br-automation-pvi-mcp-server
-```
-
-> Explicitly includes **PVI** to distinguish this project from other B&R tooling and make it discoverable by developers searching for PVI-based automation integrations.
-
-### Recommended Topics
-
-Add these tags under **About → Topics** on your GitHub repository page:
-
-```
-mcp-server
-b-and-r
-automation-studio
-plc
-pvi
-industrial-automation
-claude
-typescript
-dotnet
-windows
-```
 
 ## License
 
