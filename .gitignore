@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# C# companion build output
+companion/bin/
+companion/obj/
+
+# Logs and temp files
+*.tmp
+*.log
+npm-debug.log*
+
+# PVI temp files
+pvi-mcp/
+temp/
+
+# TypeScript
+*.tsbuildinfo
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+
+# Environment
+.env
+.env.local
