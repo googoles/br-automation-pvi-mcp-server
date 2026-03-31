@@ -1,5 +1,6 @@
 import { PviConfig, PviMemoryType } from "../types/pvi.js";
 import { getConnection, isConnected } from "../utils/connection-state.js";
+import { notConnectedError } from "../utils/tool-helpers.js";
 import {
   generateDownloadModulePil,
   generateUploadModulePil,
@@ -77,22 +78,6 @@ export const pviCheckModuleSchema = {
     required: ["filePath"],
   },
 };
-
-function notConnectedError() {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          { error: "Not connected to PLC. Use pvi_connect first." },
-          null,
-          2
-        ),
-      },
-    ],
-    isError: true,
-  };
-}
 
 // Handlers
 export async function handleDownloadModule(

@@ -89,6 +89,9 @@ namespace PviCompanion
                     case "stopWatch": return Client.StopWatch(request);
                     case "getData": return Client.GetData(request);
                     case "getChart": return Charts.GenerateChart(Client, request);
+                    case "getStatus": return Client.GetStatus(request);
+                    case "readVariable": return await Client.ReadVariable(request);
+                    case "writeVariable": return await Client.WriteVariable(request);
                     case "ping": return new Response { Id = request.Id, Ok = true,
                         Data = new Dictionary<string, object> { { "pong", true } } };
                     default: return new Response { Id = request.Id, Ok = false, Error = "Unknown: " + request.Cmd };

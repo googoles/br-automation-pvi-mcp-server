@@ -165,6 +165,116 @@ namespace PviCompanion
             _sessions.TryGetValue(watchId, out s);
             return s;
         }
+
+        public Response GetStatus(Request request)
+        {
+            return new Response
+            {
+                Id = request.Id, Ok = true,
+                Data = new Dictionary<string, object>
+                {
+                    { "connected", _connected },
+                    { "sessionCount", _sessions.Count },
+                    { "activeSessions", _sessions.Keys.ToList() }
+                }
+            };
+        }
+
+        public async System.Threading.Tasks.Task<Response> ReadVariable(Request request)
+        {
+            if (!_connected || _cpu == null)
+                return new Response { Id = request.Id, Ok = false, Error = "Not connected" };
+
+            var name = request.GetString("name");
+            if (string.IsNullOrEmpty(name))
+                return new Response { Id = request.Id, Ok = false, Error = "name is required" };
+
+            var uniqueName = "rd_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var addr = name.Replace("::", "\\");
+            var variable = new PviVariable(_cpu, uniqueName);
+            variable.Address = addr;
+            variable.Active = true;
+            variable.RefreshTime = 200;
+
+            string? value = null;
+            string? error = null;
+            bool done = false;
+
+            variable.ValueChanged += (s, e) => {
+                if (!done) { value = ((PviVariable)s).Value?.ToString() ?? ""; done = true; }
+            };
+            variable.Error += (s, e) => {
+                if (!done) { error = $"PVI {e.ErrorCode}: {e.ErrorText}"; done = true; }
+            };
+
+            try
+            {
+                variable.Connect();
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!done && DateTime.UtcNow < deadline)
+                    await System.Threading.Tasks.Task.Delay(50);
+
+                if (!done) return new Response { Id = request.Id, Ok = false, Error = $"Timeout reading {name}" };
+                if (error != null) return new Response { Id = request.Id, Ok = false, Error = error };
+                return new Response
+                {
+                    Id = request.Id, Ok = true,
+                    Data = new Dictionary<string, object> { { "name", name }, { "value", value ?? "" } }
+                };
+            }
+            finally { try { variable.Disconnect(); } catch { } }
+        }
+
+        public async System.Threading.Tasks.Task<Response> WriteVariable(Request request)
+        {
+            if (!_connected || _cpu == null)
+                return new Response { Id = request.Id, Ok = false, Error = "Not connected" };
+
+            var name = request.GetString("name");
+            var value = request.GetString("value");
+            if (string.IsNullOrEmpty(name))
+                return new Response { Id = request.Id, Ok = false, Error = "name is required" };
+
+            var uniqueName = "wr_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var addr = name.Replace("::", "\\");
+            var variable = new PviVariable(_cpu, uniqueName);
+            variable.Address = addr;
+            variable.Active = true;
+
+            string? error = null;
+            bool connected = false;
+
+            variable.Connected += (s, e) => {
+                if (e.ErrorCode == 0) connected = true;
+                else error = $"PVI {e.ErrorCode}: {e.ErrorText}";
+            };
+            variable.Error += (s, e) => { error = $"PVI {e.ErrorCode}: {e.ErrorText}"; };
+
+            try
+            {
+                variable.Connect();
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!connected && error == null && DateTime.UtcNow < deadline)
+                    await System.Threading.Tasks.Task.Delay(50);
+
+                if (error != null) return new Response { Id = request.Id, Ok = false, Error = error };
+                if (!connected) return new Response { Id = request.Id, Ok = false, Error = $"Timeout connecting to {name}" };
+
+                variable.Value = value;
+                await System.Threading.Tasks.Task.Delay(300);
+                var readBack = variable.Value?.ToString() ?? "";
+
+                return new Response
+                {
+                    Id = request.Id, Ok = true,
+                    Data = new Dictionary<string, object>
+                    {
+                        { "name", name }, { "requestedValue", value }, { "currentValue", readBack }
+                    }
+                };
+            }
+            finally { try { variable.Disconnect(); } catch { } }
+        }
     }
 
     public class WatchSession

@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import { PviConfig, VariableRef, PviDataType } from "../types/pvi.js";
 import { getConnection, isConnected } from "../utils/connection-state.js";
+import { notConnectedError } from "../utils/tool-helpers.js";
 import {
   generateWatchReadPil,
   generateOutputPath,
@@ -15,7 +16,18 @@ import {
   stopWatchSession,
   setWatchTimer,
   removeWatchSession,
+  listWatchSessions,
 } from "../utils/trend-buffer.js";
+import {
+  openDb,
+  upsertWatchSession,
+  updateWatchSessionStopped,
+  insertTrendSamplesBatch,
+  getTrendSamplesFromDb,
+  getWatchSessionFromDb,
+  listWatchSessionsFromDb,
+  deleteWatchSession,
+} from "../utils/db.js";
 
 // Tool schemas
 export const pviWatchVariablesSchema = {
@@ -38,7 +50,7 @@ export const pviWatchVariablesSchema = {
               description: "Data type",
               enum: [
                 "BOOL", "SINT", "INT", "DINT", "USINT", "UINT", "UDINT",
-                "REAL", "STRING", "TIME", "DATE_AND_TIME",
+                "REAL", "LREAL", "STRING", "TIME", "DATE_AND_TIME",
               ],
             },
             task: { type: "string", description: "Task name (optional)" },
@@ -115,22 +127,6 @@ export const pviStopWatchSchema = {
   },
 };
 
-function notConnectedError() {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          { error: "Not connected to PLC. Use pvi_connect first." },
-          null,
-          2
-        ),
-      },
-    ],
-    isError: true,
-  };
-}
-
 // Handlers
 export async function handleWatchVariables(
   args: Record<string, unknown>,
@@ -157,6 +153,19 @@ export async function handleWatchVariables(
   const maxSamples = (args.maxSamples as number) ?? config.watchMaxSamples;
 
   const session = createWatchSession(variables, intervalMs, maxSamples);
+
+  // Persist session metadata to SQLite
+  try {
+    const db = await openDb(config.dbPath);
+    await upsertWatchSession(db, {
+      id: session.id,
+      variables: JSON.stringify(variables),
+      intervalMs,
+      maxSamples,
+      startedAt: session.startedAt,
+      stoppedAt: null,
+    });
+  } catch { /* non-fatal */ }
 
   // Start polling loop
   const timer = setInterval(async () => {
@@ -211,34 +220,43 @@ export async function handleWatchVariables(
   };
 }
 
-export async function handleGetTrendData(args: Record<string, unknown>) {
+export async function handleGetTrendData(args: Record<string, unknown>, config: PviConfig) {
   const watchId = args.watchId as string;
   const lastN = args.lastN as number | undefined;
   const since = args.since as string | undefined;
   const format = (args.format as "table" | "series") ?? "table";
+  const sinceTs = since ? new Date(since).getTime() : undefined;
 
+  // Try in-memory first
   const session = getWatchSession(watchId);
+
   if (!session) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify(
-            { error: `Watch session not found: ${watchId}` },
-            null,
-            2
-          ),
-        },
-      ],
-      isError: true,
-    };
+    // Fall back to SQLite for stopped/expired sessions
+    try {
+      const db = await openDb(config.dbPath);
+      const dbSession = await getWatchSessionFromDb(db, watchId);
+      if (!dbSession) {
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ error: `Watch session not found: ${watchId}` }, null, 2) }],
+          isError: true,
+        };
+      }
+      const samples = await getTrendSamplesFromDb(db, watchId, { lastN, since: sinceTs });
+      const variables: VariableRef[] = JSON.parse(dbSession.variables);
+      const duration = ((dbSession.stoppedAt ?? Date.now()) - dbSession.startedAt) / 1000;
+      return formatTrendResult(watchId, false, duration, samples, variables, format);
+    } catch {
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify({ error: `Watch session not found: ${watchId}` }, null, 2) }],
+        isError: true,
+      };
+    }
   }
 
   let samples = [...session.samples];
 
   // Filter by time
-  if (since) {
-    const sinceTs = new Date(since).getTime();
+  if (sinceTs) {
     samples = samples.filter((s) => s.timestamp >= sinceTs);
   }
 
@@ -249,112 +267,159 @@ export async function handleGetTrendData(args: Record<string, unknown>) {
 
   const isActive = session.timer !== null;
   const duration = ((session.stoppedAt ?? Date.now()) - session.startedAt) / 1000;
+  return formatTrendResult(watchId, isActive, duration, samples, session.variables, format);
+}
 
+function formatTrendResult(
+  watchId: string,
+  isActive: boolean,
+  duration: number,
+  samples: Array<{ timestamp: number; values: Record<string, string> }>,
+  variables: VariableRef[],
+  format: "table" | "series"
+) {
   if (format === "series") {
-    // Group by variable name
-    const series: Record<string, Array<{ timestamp: number; value: string }>> =
-      {};
-    for (const varRef of session.variables) {
-      series[varRef.name] = [];
-    }
+    const series: Record<string, Array<{ timestamp: number; value: string }>> = {};
+    for (const varRef of variables) series[varRef.name] = [];
     for (const sample of samples) {
       for (const [name, value] of Object.entries(sample.values)) {
         if (!series[name]) series[name] = [];
         series[name].push({ timestamp: sample.timestamp, value });
       }
     }
-
     return {
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify(
-            {
-              watchId,
-              active: isActive,
-              durationSeconds: Math.round(duration),
-              sampleCount: samples.length,
-              series,
-            },
-            null,
-            2
-          ),
-        },
-      ],
+      content: [{
+        type: "text" as const,
+        text: JSON.stringify({ watchId, active: isActive, durationSeconds: Math.round(duration), sampleCount: samples.length, series }, null, 2),
+      }],
     };
   }
 
   // Table format (default)
   return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          {
-            watchId,
-            active: isActive,
-            durationSeconds: Math.round(duration),
-            sampleCount: samples.length,
-            variables: session.variables.map((v) => v.name),
-            samples: samples.map((s) => ({
-              timestamp: new Date(s.timestamp).toISOString(),
-              values: s.values,
-            })),
-          },
-          null,
-          2
-        ),
-      },
-    ],
+    content: [{
+      type: "text" as const,
+      text: JSON.stringify({
+        watchId,
+        active: isActive,
+        durationSeconds: Math.round(duration),
+        sampleCount: samples.length,
+        variables: variables.map((v) => v.name),
+        samples: samples.map((s) => ({
+          timestamp: new Date(s.timestamp).toISOString(),
+          values: s.values,
+        })),
+      }, null, 2),
+    }],
   };
 }
 
-export async function handleStopWatch(args: Record<string, unknown>) {
+export async function handleStopWatch(args: Record<string, unknown>, config: PviConfig) {
   const watchId = args.watchId as string;
   const clearData = (args.clearData as boolean) ?? false;
 
   const session = stopWatchSession(watchId);
   if (!session) {
     return {
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify(
-            { error: `Watch session not found: ${watchId}` },
-            null,
-            2
-          ),
-        },
-      ],
+      content: [{
+        type: "text" as const,
+        text: JSON.stringify({ error: `Watch session not found: ${watchId}` }, null, 2),
+      }],
       isError: true,
     };
   }
 
   const samplesCollected = session.samples.length;
-  const duration =
-    ((session.stoppedAt ?? Date.now()) - session.startedAt) / 1000;
+  const stoppedAt = session.stoppedAt ?? Date.now();
+  const duration = (stoppedAt - session.startedAt) / 1000;
+
+  // Flush samples + mark stopped in SQLite
+  try {
+    const db = await openDb(config.dbPath);
+    await insertTrendSamplesBatch(db, watchId, session.samples);
+    await updateWatchSessionStopped(db, watchId, stoppedAt);
+  } catch { /* non-fatal */ }
 
   if (clearData) {
     removeWatchSession(watchId);
+    try {
+      const db = await openDb(config.dbPath);
+      await deleteWatchSession(db, watchId);
+    } catch { /* non-fatal */ }
   }
 
   return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          {
-            watchId,
-            stopped: true,
-            samplesCollected,
-            durationSeconds: Math.round(duration),
-            dataCleared: clearData,
-          },
-          null,
-          2
-        ),
-      },
-    ],
+    content: [{
+      type: "text" as const,
+      text: JSON.stringify({
+        watchId,
+        stopped: true,
+        samplesCollected,
+        durationSeconds: Math.round(duration),
+        dataCleared: clearData,
+        persistedToDb: !clearData,
+      }, null, 2),
+    }],
+  };
+}
+
+// =========================================================================
+// List Sessions
+// =========================================================================
+
+export const pviListWatchSessionsSchema = {
+  name: "pvi_list_watch_sessions",
+  description:
+    "List all active and stopped variable watch sessions. Shows session IDs, variable names, sample counts, and status.",
+  inputSchema: {
+    type: "object" as const,
+    properties: {},
+  },
+};
+
+export async function handleListWatchSessions(config?: PviConfig) {
+  const inMemory = listWatchSessions();
+  const inMemoryIds = new Set(inMemory.map((s) => s.id));
+
+  let dbSessions: Array<{ id: string; active: boolean; variableCount: number; variables: string[]; intervalMs: number; sampleCount: number; startedAt: string; stoppedAt?: string; source: string }> = [];
+
+  if (config) {
+    try {
+      const db = await openDb(config.dbPath);
+      const rows = await listWatchSessionsFromDb(db);
+      dbSessions = rows
+        .filter((r) => !inMemoryIds.has(r.id))  // skip ones already in memory
+        .map((r) => {
+          const vars: VariableRef[] = JSON.parse(r.variables);
+          return {
+            id: r.id,
+            active: false,
+            variableCount: vars.length,
+            variables: vars.map((v) => v.name),
+            intervalMs: r.intervalMs,
+            sampleCount: r.sampleCount,
+            startedAt: new Date(r.startedAt).toISOString(),
+            stoppedAt: r.stoppedAt ? new Date(r.stoppedAt).toISOString() : undefined,
+            source: "sqlite",
+          };
+        });
+    } catch { /* non-fatal */ }
+  }
+
+  const allSessions = [
+    ...inMemory.map((s) => ({ ...s, source: "memory" })),
+    ...dbSessions,
+  ];
+
+  return {
+    content: [{
+      type: "text" as const,
+      text: JSON.stringify({
+        sessionCount: allSessions.length,
+        activeSessions: allSessions.filter((s) => s.active).length,
+        sessions: allSessions,
+      }, null, 2),
+    }],
   };
 }
 
@@ -378,29 +443,49 @@ export const pviExportCsvSchema = {
   },
 };
 
-export async function handleExportCsv(args: Record<string, unknown>) {
+export async function handleExportCsv(args: Record<string, unknown>, config: PviConfig) {
   const watchId = args.watchId as string;
   const filePath = args.filePath as string;
   const lastN = args.lastN as number | undefined;
 
   const session = getWatchSession(watchId);
-  if (!session) {
-    return {
-      content: [{
-        type: "text" as const,
-        text: JSON.stringify({ error: `Watch not found: ${watchId}` }, null, 2),
-      }],
-      isError: true,
-    };
-  }
+  let samples: Array<{ timestamp: number; values: Record<string, string> }>;
+  let varNames: string[];
 
-  let samples = [...session.samples];
-  if (lastN && lastN > 0 && samples.length > lastN) {
-    samples = samples.slice(-lastN);
+  if (session) {
+    let s = [...session.samples];
+    if (lastN && lastN > 0 && s.length > lastN) s = s.slice(-lastN);
+    samples = s;
+    varNames = session.variables.map((v) => v.name);
+  } else {
+    // Fall back to SQLite
+    try {
+      const db = await openDb(config.dbPath);
+      const dbSession = await getWatchSessionFromDb(db, watchId);
+      if (!dbSession) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({ error: `Watch not found: ${watchId}` }, null, 2),
+          }],
+          isError: true,
+        };
+      }
+      samples = await getTrendSamplesFromDb(db, watchId, { lastN });
+      const vars: VariableRef[] = JSON.parse(dbSession.variables);
+      varNames = vars.map((v) => v.name);
+    } catch {
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({ error: `Watch not found: ${watchId}` }, null, 2),
+        }],
+        isError: true,
+      };
+    }
   }
 
   // Build CSV
-  const varNames = session.variables.map((v) => v.name);
   const header = ["timestamp", ...varNames].join(",");
   const rows = samples.map((s) => {
     const ts = new Date(s.timestamp).toISOString();

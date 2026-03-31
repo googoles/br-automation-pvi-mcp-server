@@ -335,13 +335,38 @@ export function parseMemoryInfo(logContent: string): Record<string, MemorySectio
 }
 
 /**
- * Parse error logbook CSV/TXT output
+ * Parse error logbook output from ReadErrorLogBook.
+ * B&R format: DD.MM.YYYY HH:MM:SS  <ErrorCode>  <Text>  [<Source>]
+ * Falls back to { raw } for lines that don't match.
  */
-export function parseErrorLog(content: string): Array<{ raw: string }> {
-  const entries: Array<{ raw: string }> = [];
+export function parseErrorLog(content: string): Array<{
+  timestamp?: string;
+  errorCode?: string;
+  text?: string;
+  source?: string;
+  raw: string;
+}> {
+  const entries = [];
   const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+
+  // Pattern: DD.MM.YYYY HH:MM:SS  <code>  <text>  [<source>]
+  // Code is typically 4-digit hex (e.g. F001) or decimal (e.g. 4001)
+  const pattern = /^(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2})\s+([0-9A-Fa-f]+)\s+(.*?)(?:\s{2,}(\S+))?\s*$/;
+
   for (const line of lines) {
-    entries.push({ raw: line.trim() });
+    const trimmed = line.trim();
+    const m = trimmed.match(pattern);
+    if (m) {
+      entries.push({
+        timestamp: m[1].replace(/\s+/, " "),
+        errorCode: m[2],
+        text: m[3].trim(),
+        source: m[4] ?? undefined,
+        raw: trimmed,
+      });
+    } else {
+      entries.push({ raw: trimmed });
+    }
   }
   return entries;
 }
@@ -402,18 +427,26 @@ export function parseHwInfo(content: string): Record<string, string> {
 }
 
 /**
- * Split a CSV-like line, handling basic quoting
+ * Split a CSV-like line, handling basic quoting and brackets.
+ * Commas inside [] (e.g. array indices like [0,3]) are not treated as separators.
  */
 function splitCsvLine(line: string): string[] {
   const parts: string[] = [];
   let current = "";
   let inQuote = false;
+  let bracketDepth = 0;
 
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '"') {
       inQuote = !inQuote;
-    } else if (ch === "," && !inQuote) {
+    } else if (ch === "[" && !inQuote) {
+      bracketDepth++;
+      current += ch;
+    } else if (ch === "]" && !inQuote) {
+      bracketDepth--;
+      current += ch;
+    } else if (ch === "," && !inQuote && bracketDepth === 0) {
       parts.push(current);
       current = "";
     } else {

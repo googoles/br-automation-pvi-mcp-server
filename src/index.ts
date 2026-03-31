@@ -18,7 +18,9 @@ import { parseBuildLogSchema, handleParseBuildLog } from "./tools/logs.js";
 // Connection tools
 import {
   pviConnectSchema, pviDisconnectSchema, pviAutoConnectSchema,
+  pviPingSchema, pviSwitchTargetSchema,
   handlePviConnect, handlePviDisconnect, handlePviAutoConnect,
+  handlePviPing, handlePviSwitchTarget,
 } from "./tools/connect.js";
 
 // Variable tools
@@ -40,9 +42,9 @@ import {
 // Watch/trending tools (PVITransfer-based)
 import {
   pviWatchVariablesSchema, pviGetTrendDataSchema, pviStopWatchSchema,
-  pviExportCsvSchema, pviDashboardSchema,
+  pviExportCsvSchema, pviDashboardSchema, pviListWatchSessionsSchema,
   handleWatchVariables, handleGetTrendData, handleStopWatch,
-  handleExportCsv, handleDashboard,
+  handleExportCsv, handleDashboard, handleListWatchSessions,
 } from "./tools/watch.js";
 
 // Module transfer tools
@@ -63,6 +65,20 @@ import {
   handleFastWatch, handleFastTrendChart, handleFastStop,
 } from "./tools/trending.js";
 
+import { getCompanionStatus } from "./utils/companion.js";
+
+// Workflow tools
+import {
+  pviDeployWorkflowSchema, pviHealthReportSchema,
+  handleDeployWorkflow, handleHealthReport,
+} from "./tools/workflow.js";
+
+// Variable DB tools
+import {
+  pviRefreshVariablesSchema, pviQueryVariablesSchema, pviDbStatusSchema,
+  handleRefreshVariables, handleQueryVariables, handleDbStatus,
+} from "./tools/vardb.js";
+
 const config = loadConfig();
 
 const getConfigSchema = {
@@ -78,7 +94,7 @@ const server = new Server(
 
 const listProjectsSchema = getListProjectsSchema(config);
 
-// Register all 28 tools
+// Register all 33 tools
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [
@@ -87,22 +103,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       listProjectsSchema,
       getProjectInfoSchema,
       parseBuildLogSchema,
-      // Connection (4)
+      // Connection (6)
       pviConnectSchema,
       pviDisconnectSchema,
       pviAutoConnectSchema,
+      pviPingSchema,
+      pviSwitchTargetSchema,
       getConfigSchema,
       // Variables (4)
       pviReadVariableSchema,
       pviWriteVariableSchema,
       pviListVariablesSchema,
       pviWriteVariablesBatchSchema,
-      // Trending - PVITransfer (5)
+      // Trending - PVITransfer (6)
       pviWatchVariablesSchema,
       pviGetTrendDataSchema,
       pviStopWatchSchema,
       pviExportCsvSchema,
       pviDashboardSchema,
+      pviListWatchSessionsSchema,
       // Trending - C# fast (3)
       pviFastWatchSchema,
       pviFastTrendChartSchema,
@@ -120,6 +139,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       pviColdstartSchema,
       pviWarmstartSchema,
       pviDiagnosticsSchema,
+      // Workflow (2)
+      pviDeployWorkflowSchema,
+      pviHealthReportSchema,
+      // Variable DB (3)
+      pviRefreshVariablesSchema,
+      pviQueryVariablesSchema,
+      pviDbStatusSchema,
     ],
   };
 });
@@ -139,6 +165,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "pvi_connect": return handlePviConnect(args ?? {}, config);
     case "pvi_disconnect": return handlePviDisconnect();
     case "pvi_auto_connect": return handlePviAutoConnect(args ?? {}, config);
+    case "pvi_ping": return handlePviPing(args ?? {}, config);
+    case "pvi_switch_target": return handlePviSwitchTarget(args ?? {}, config);
     case "get_config":
       return {
         content: [{
@@ -153,11 +181,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             pvi: {
               transferExePath: config.transferExePath || "(not found)",
               plcIp: config.plcIp,
+              plcIpSource: config.plcIpSource,
+              autoConnectOrder: config.plcIpExplicit
+                ? [`hardware (${config.plcIp})`, "ARSim (127.0.0.1)"]
+                : ["ARSim (127.0.0.1)", `fallback (${config.plcIp})`],
               waitTime: config.waitTime,
               tempDir: config.tempDir,
             },
             companion: {
               exePath: config.companionExePath || "(not found)",
+              status: await getCompanionStatus(),
             },
           }, null, 2),
         }],
@@ -171,10 +204,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     // Trending (PVITransfer)
     case "pvi_watch_variables": return handleWatchVariables(args ?? {}, config);
-    case "pvi_get_trend_data": return handleGetTrendData(args ?? {});
-    case "pvi_stop_watch": return handleStopWatch(args ?? {});
-    case "pvi_export_csv": return handleExportCsv(args ?? {});
+    case "pvi_get_trend_data": return handleGetTrendData(args ?? {}, config);
+    case "pvi_stop_watch": return handleStopWatch(args ?? {}, config);
+    case "pvi_export_csv": return handleExportCsv(args ?? {}, config);
     case "pvi_dashboard": return handleDashboard(args ?? {});
+    case "pvi_list_watch_sessions": return handleListWatchSessions(config);
 
     // Trending (C# fast)
     case "pvi_fast_watch": return handleFastWatch(args ?? {}, config);
@@ -196,6 +230,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "pvi_coldstart": return handleColdstart(args ?? {}, config);
     case "pvi_warmstart": return handleWarmstart(args ?? {}, config);
     case "pvi_diagnostics": return handleDiagnostics(args ?? {}, config);
+
+    // Workflow
+    case "pvi_deploy_workflow": return handleDeployWorkflow(args ?? {}, config);
+    case "pvi_health_report": return handleHealthReport(args ?? {}, config);
+
+    // Variable DB
+    case "pvi_refresh_variables": return handleRefreshVariables(args ?? {}, config);
+    case "pvi_query_variables": return handleQueryVariables(args ?? {}, config);
+    case "pvi_db_status": return handleDbStatus(args ?? {}, config);
 
     default:
       return { content: [{ type: "text" as const, text: `Unknown tool: ${name}` }], isError: true };

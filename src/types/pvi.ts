@@ -8,6 +8,7 @@ export type PviDataType =
   | "UINT"
   | "UDINT"
   | "REAL"
+  | "LREAL"
   | "STRING"
   | "TIME"
   | "DATE_AND_TIME";
@@ -98,5 +99,9 @@ export interface ModuleCheckResult {
 }
 
 export interface ErrorLogEntry {
+  timestamp?: string;
+  errorCode?: string;
+  text?: string;
+  source?: string;
   raw: string;
 }

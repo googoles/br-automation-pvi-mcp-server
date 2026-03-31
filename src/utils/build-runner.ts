@@ -52,7 +52,7 @@ export function runBuild(options: BuildOptions): Promise<BuildResult> {
       args.push("-X");
     }
     if (options.buildMode) {
-      args.push("-buildMode", `"${options.buildMode}"`);
+      args.push("-buildMode", options.buildMode);
     }
     if (options.simulation) {
       args.push("-simulation");

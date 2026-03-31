@@ -1,6 +1,7 @@
 import { BnrConfig } from "../utils/config.js";
 import { getConnection, isConnected } from "../utils/connection-state.js";
-import { getCompanion, stopCompanion } from "../utils/companion.js";
+import { getCompanion, markCompanionConnected, stopCompanion } from "../utils/companion.js";
+import { notConnectedError } from "../utils/tool-helpers.js";
 
 // Tool schemas
 export const pviFastWatchSchema = {
@@ -68,13 +69,6 @@ export const pviFastStopSchema = {
   },
 };
 
-function notConnectedError() {
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify({ error: "Not connected. Use pvi_connect or pvi_auto_connect first." }, null, 2) }],
-    isError: true,
-  };
-}
-
 function companionNotAvailable(exePath: string) {
   return {
     content: [{
@@ -107,10 +101,13 @@ export async function handleFastWatch(args: Record<string, unknown>, config: Bnr
     }
 
     // Connect companion to PLC
-    await companion.send("connect", {
+    const connectResp = await companion.send("connect", {
       ip: conn.ipAddress,
       port: conn.port,
     });
+    if (connectResp.ok) {
+      markCompanionConnected(true);
+    }
 
     // Start watching
     const resp = await companion.send("startWatch", {

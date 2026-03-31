@@ -1,5 +1,6 @@
 import { PviConfig } from "../types/pvi.js";
 import { getConnection, isConnected } from "../utils/connection-state.js";
+import { notConnectedError } from "../utils/tool-helpers.js";
 import {
   generateRestartPil,
   generateOutputPath,
@@ -70,22 +71,6 @@ export const pviDiagnosticsSchema = {
     required: ["confirm"],
   },
 };
-
-function notConnectedError() {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          { error: "Not connected to PLC. Use pvi_connect first." },
-          null,
-          2
-        ),
-      },
-    ],
-    isError: true,
-  };
-}
 
 async function handleRestart(
   mode: "Coldstart" | "Warmstart" | "Diagnose",

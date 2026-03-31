@@ -1,5 +1,7 @@
 import { PviConfig, VariableRef, PviDataType } from "../types/pvi.js";
 import { getConnection, isConnected } from "../utils/connection-state.js";
+import { isCompanionConnected, getCompanion } from "../utils/companion.js";
+import { notConnectedError } from "../utils/tool-helpers.js";
 import {
   generateReadVariablesPil,
   generateWriteVariablePil,
@@ -38,7 +40,7 @@ export const pviReadVariableSchema = {
               description: "Data type of the value being read",
               enum: [
                 "BOOL", "SINT", "INT", "DINT", "USINT", "UINT", "UDINT",
-                "REAL", "STRING", "TIME", "DATE_AND_TIME",
+                "REAL", "LREAL", "STRING", "TIME", "DATE_AND_TIME",
               ],
             },
             task: {
@@ -84,7 +86,7 @@ export const pviWriteVariableSchema = {
         description: "Data type",
         enum: [
           "BOOL", "SINT", "INT", "DINT", "USINT", "UINT", "UDINT",
-          "REAL", "STRING", "TIME", "DATE_AND_TIME",
+          "REAL", "LREAL", "STRING", "TIME", "DATE_AND_TIME",
         ],
       },
       value: {
@@ -117,7 +119,8 @@ export const pviListVariablesSchema = {
   name: "pvi_list_variables",
   description:
     "List available PLC variables. Can list all variables, global only, or local variables for a specific task. " +
-    "Returns name, scope, data type, size, and current value.",
+    "Returns name, scope, data type, size, and current value. " +
+    "Use namePattern (regex) and dataTypeFilter to narrow results on large projects.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -134,25 +137,22 @@ export const pviListVariablesSchema = {
         type: "string",
         description: "Application module name (optional)",
       },
+      namePattern: {
+        type: "string",
+        description: 'Regex filter applied to variable name (case-insensitive, e.g. "gReactor|gHMI")',
+      },
+      dataTypeFilter: {
+        type: "array",
+        description: 'Only return variables of these data types (e.g. ["REAL", "BOOL"])',
+        items: { type: "string" },
+      },
+      limit: {
+        type: "number",
+        description: "Max variables to return (default: 500)",
+      },
     },
   },
 };
-
-function notConnectedError() {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          { error: "Not connected to PLC. Use pvi_connect first." },
-          null,
-          2
-        ),
-      },
-    ],
-    isError: true,
-  };
-}
 
 // Handlers
 export async function handleReadVariable(
@@ -160,7 +160,6 @@ export async function handleReadVariable(
   config: PviConfig
 ) {
   if (!isConnected()) return notConnectedError();
-  const conn = getConnection()!;
 
   const rawVars = args.variables as Array<{
     name: string;
@@ -179,6 +178,31 @@ export async function handleReadVariable(
     member: v.member,
     index: v.index,
   }));
+
+  // Fast path: use C# companion if connected (no PVITransfer subprocess overhead)
+  if (isCompanionConnected() && config.companionExePath) {
+    try {
+      const companion = getCompanion(config.companionExePath);
+      const results = await Promise.all(
+        variables.map((v) => companion.send("readVariable", { name: v.name }, 5000))
+      );
+      const varValues = results.map((resp, i) => ({
+        name: variables[i].name,
+        value: resp.ok ? (resp.data?.value as string ?? "") : "",
+        error: resp.ok ? undefined : resp.error,
+      }));
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({ variableCount: varValues.length, variables: varValues }, null, 2),
+        }],
+      };
+    } catch {
+      // Fall through to PVITransfer path
+    }
+  }
+
+  const conn = getConnection()!;
 
   const { pilPath, outputPath } = generateReadVariablesPil(
     conn,
@@ -228,7 +252,6 @@ export async function handleWriteVariable(
   config: PviConfig
 ) {
   if (!isConnected()) return notConnectedError();
-  const conn = getConnection()!;
 
   const variable: VariableRef = {
     name: args.name as string,
@@ -239,6 +262,31 @@ export async function handleWriteVariable(
     index: args.index as number | undefined,
   };
   const value = args.value as string;
+
+  // Fast path: use C# companion if connected
+  if (isCompanionConnected() && config.companionExePath) {
+    try {
+      const companion = getCompanion(config.companionExePath);
+      const resp = await companion.send("writeVariable", { name: variable.name, value }, 5000);
+      if (resp.ok) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              success: true,
+              variable: variable.name,
+              requestedValue: value,
+              currentValue: resp.data?.currentValue as string ?? value,
+            }, null, 2),
+          }],
+        };
+      }
+    } catch {
+      // Fall through to PVITransfer path
+    }
+  }
+
+  const conn = getConnection()!;
 
   const { pilPath, readOutputPath } = generateWriteVariablePil(
     conn,
@@ -297,6 +345,9 @@ export async function handleListVariables(
   const scope = (args.scope as "all" | "global" | "local") ?? "all";
   const task = args.task as string | undefined;
   const appModule = args.appModule as string | undefined;
+  const namePattern = args.namePattern as string | undefined;
+  const dataTypeFilter = args.dataTypeFilter as string[] | undefined;
+  const limit = (args.limit as number) ?? 500;
 
   if (scope === "local" && !task) {
     return {
@@ -327,7 +378,25 @@ export async function handleListVariables(
     await runPviTransfer(pilPath, logPath, config, 60000);
 
     const outputContent = readOutputFile(outputPath);
-    const variables = parseVariableList(outputContent);
+    let variables = parseVariableList(outputContent);
+
+    // Apply client-side filters (PVITransfer always dumps everything)
+    if (namePattern) {
+      try {
+        const re = new RegExp(namePattern, "i");
+        variables = variables.filter((v) => re.test(v.name));
+      } catch {
+        // Invalid regex — skip filter rather than crash
+      }
+    }
+    if (dataTypeFilter && dataTypeFilter.length > 0) {
+      const types = new Set(dataTypeFilter.map((t) => t.toUpperCase()));
+      variables = variables.filter((v) => types.has(v.dataType?.toUpperCase() ?? ""));
+    }
+    const totalBeforeLimit = variables.length;
+    if (variables.length > limit) {
+      variables = variables.slice(0, limit);
+    }
 
     return {
       content: [
@@ -339,6 +408,8 @@ export async function handleListVariables(
               task,
               appModule,
               variableCount: variables.length,
+              totalMatched: totalBeforeLimit,
+              limited: totalBeforeLimit > limit,
               variables,
             },
             null,
@@ -376,7 +447,7 @@ export const pviWriteVariablesBatchSchema = {
               description: "Data type",
               enum: [
                 "BOOL", "SINT", "INT", "DINT", "USINT", "UINT", "UDINT",
-                "REAL", "STRING", "TIME", "DATE_AND_TIME",
+                "REAL", "LREAL", "STRING", "TIME", "DATE_AND_TIME",
               ],
             },
             value: { type: "string", description: "Value to write" },

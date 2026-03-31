@@ -122,9 +122,13 @@ export class CompanionProcess {
 // Singleton instance
 let companion: CompanionProcess | null = null;
 
+/** Whether the companion's internal PVI connection to the PLC is active */
+let _companionPviConnected = false;
+
 export function getCompanion(exePath: string): CompanionProcess {
   if (!companion || !companion.isRunning) {
     companion = new CompanionProcess(exePath);
+    _companionPviConnected = false;
   }
   return companion;
 }
@@ -133,5 +137,39 @@ export function stopCompanion(): void {
   if (companion) {
     companion.stop();
     companion = null;
+  }
+  _companionPviConnected = false;
+}
+
+/** Mark whether the companion has an active PVI connection to the PLC. */
+export function markCompanionConnected(connected: boolean): void {
+  _companionPviConnected = connected;
+}
+
+/** True if the companion process is running AND has an active PVI connection. */
+export function isCompanionConnected(): boolean {
+  return _companionPviConnected && (companion?.isRunning ?? false);
+}
+
+/**
+ * Query the companion's status (connected, sessionCount, activeSessions).
+ * Returns null if the companion is not running.
+ */
+export async function getCompanionStatus(): Promise<{
+  connected: boolean;
+  sessionCount: number;
+  activeSessions: string[];
+} | null> {
+  if (!companion?.isRunning) return null;
+  try {
+    const resp = await companion.send("getStatus", {}, 5000);
+    if (!resp.ok || !resp.data) return null;
+    return {
+      connected: resp.data.connected as boolean,
+      sessionCount: resp.data.sessionCount as number,
+      activeSessions: resp.data.activeSessions as string[],
+    };
+  } catch {
+    return null;
   }
 }

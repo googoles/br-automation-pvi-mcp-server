@@ -111,6 +111,37 @@ export function getActiveWatchIds(): string[] {
 }
 
 /**
+ * List summary of all watch sessions (active and stopped)
+ */
+export function listWatchSessions(): Array<{
+  id: string;
+  active: boolean;
+  variableCount: number;
+  variables: string[];
+  intervalMs: number;
+  sampleCount: number;
+  startedAt: string;
+  stoppedAt?: string;
+}> {
+  const result = [];
+  for (const [, session] of watchSessions) {
+    result.push({
+      id: session.id,
+      active: session.timer !== null,
+      variableCount: session.variables.length,
+      variables: session.variables.map((v) => v.name),
+      intervalMs: session.intervalMs,
+      sampleCount: session.samples.length,
+      startedAt: new Date(session.startedAt).toISOString(),
+      stoppedAt: session.stoppedAt
+        ? new Date(session.stoppedAt).toISOString()
+        : undefined,
+    });
+  }
+  return result;
+}
+
+/**
  * Stop all active watch sessions
  */
 export function stopAllWatches(): number {

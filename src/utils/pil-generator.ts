@@ -4,6 +4,14 @@ import * as crypto from "crypto";
 import { ConnectionParams, VariableRef, PviMemoryType } from "../types/pvi.js";
 
 /**
+ * Sanitize a string for safe embedding inside PIL double-quoted literals.
+ * Strips characters that would break PIL string parsing: double-quotes, CR, LF.
+ */
+function sanitizePilString(s: string): string {
+  return s.replace(/["'\r\n]/g, "");
+}
+
+/**
  * Ensure path uses backslashes for PVITransfer PIL embedding.
  * When a path comes from path.join() on Windows it already has backslashes.
  * When a path comes from user input it might have forward slashes.
@@ -36,10 +44,11 @@ export function generateOutputPath(tempDir: string, prefix: string): string {
  * Build the Connection command line for a .pil script
  */
 function connectionLine(conn: ConnectionParams): string {
+  const ip = sanitizePilString(conn.ipAddress);
   const cpuParams =
     conn.port && conn.port !== 11169
-      ? `/IP=${conn.ipAddress} /PT=${conn.port}`
-      : `/IP=${conn.ipAddress}`;
+      ? `/IP=${ip} /PT=${conn.port}`
+      : `/IP=${ip}`;
   return `Connection "/IF=tcpip", "${cpuParams}", "WT=${conn.waitTime}"`;
 }
 
@@ -56,11 +65,11 @@ function connectionLine(conn: ConnectionParams): string {
  */
 function varPath(ref: VariableRef): string {
   let p = "";
-  if (ref.appModule) p += `${ref.appModule}::`;
-  if (ref.task) p += `${ref.task}\\`;
-  p += ref.name;
+  if (ref.appModule) p += `${sanitizePilString(ref.appModule)}::`;
+  if (ref.task) p += `${sanitizePilString(ref.task)}\\`;
+  p += sanitizePilString(ref.name);
   if (ref.index !== undefined) p += `[${ref.index}]`;
-  if (ref.member) p += `.${ref.member}`;
+  if (ref.member) p += `.${sanitizePilString(ref.member)}`;
   return p;
 }
 
@@ -71,6 +80,19 @@ function writePil(pilPath: string, lines: string[]): void {
 // =========================================================================
 // Connection & CPU Info
 // =========================================================================
+
+export function generatePingPil(
+  conn: ConnectionParams,
+  tempDir: string
+): { pilPath: string } {
+  const pilPath = generatePilPath(tempDir, "ping");
+  writePil(pilPath, [
+    `Remark "PVI MCP Server - Ping"`,
+    connectionLine(conn),
+    `PLCStatus`,
+  ]);
+  return { pilPath };
+}
 
 export function generateConnectPil(
   conn: ConnectionParams,
@@ -142,7 +164,7 @@ export function generateWriteVariablePil(
   writePil(pilPath, [
     `Remark "PVI MCP Server - Write Variable"`,
     connectionLine(conn),
-    `WriteVariable "${varPath(variable)}", "${variable.dataType}", "${value}"`,
+    `WriteVariable "${varPath(variable)}", "${variable.dataType}", "${sanitizePilString(value)}"`,
     `ReadVariable "${varPath(variable)}", "${variable.dataType}", "${toFwdSlash(readOutputPath)}"`,
   ]);
   return { pilPath, readOutputPath };
@@ -161,7 +183,7 @@ export function generateBatchWriteVariablesPil(
   ];
   for (const item of variables) {
     lines.push(
-      `WriteVariable "${varPath(item.ref)}", "${item.ref.dataType}", "${item.value}"`
+      `WriteVariable "${varPath(item.ref)}", "${item.ref.dataType}", "${sanitizePilString(item.value)}"`
     );
   }
   // Read back all values

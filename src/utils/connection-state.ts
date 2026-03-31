@@ -20,32 +20,26 @@ export function isConnected(): boolean {
 }
 
 /**
+ * TCP-level probe: check if a host:port is accepting connections.
+ * Returns true if reachable, false on timeout or error.
+ */
+export function probeTcp(host: string, port: number, timeoutMs = 2000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    socket.setTimeout(timeoutMs);
+    socket.on("connect", () => { socket.destroy(); resolve(true); });
+    socket.on("timeout", () => { socket.destroy(); resolve(false); });
+    socket.on("error", () => { socket.destroy(); resolve(false); });
+    socket.connect(port, host);
+  });
+}
+
+/**
  * Detect ARSim by checking if localhost:11169 is listening.
  * Returns ConnectionParams if ARSim is found, null otherwise.
  */
 export function detectArsim(waitTime = 15): Promise<ConnectionParams | null> {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    const port = 11169;
-    const host = "127.0.0.1";
-
-    socket.setTimeout(2000);
-
-    socket.on("connect", () => {
-      socket.destroy();
-      resolve({ ipAddress: host, waitTime, port });
-    });
-
-    socket.on("timeout", () => {
-      socket.destroy();
-      resolve(null);
-    });
-
-    socket.on("error", () => {
-      socket.destroy();
-      resolve(null);
-    });
-
-    socket.connect(port, host);
-  });
+  return probeTcp("127.0.0.1", 11169).then((ok) =>
+    ok ? { ipAddress: "127.0.0.1", waitTime, port: 11169 } : null
+  );
 }

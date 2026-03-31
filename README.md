@@ -1,8 +1,8 @@
-# br-automation-pvi-mcp-server
+# BnR-MCP-Server
 
-Unified MCP (Model Context Protocol) server for B&R Automation Studio — build projects, connect to PLCs via PVI, read/write variables, trend data, and generate charts, all from Claude or any MCP-compatible AI assistant.
+Unified MCP (Model Context Protocol) server for B&R Automation Studio — build projects, connect to PLCs, read/write variables, trend data, generate charts, and query a local variable database, all from Claude or any MCP-compatible AI assistant.
 
-**30 tools** | TypeScript + C# companion | MIT License
+**38 tools** | TypeScript + C# companion | SQLite variable index | MIT License
 
 ---
 
@@ -11,13 +11,15 @@ Unified MCP (Model Context Protocol) server for B&R Automation Studio — build 
 | Category | Tools | Description |
 |----------|-------|-------------|
 | **Build** | 4 | Build AS6 projects, transfer to target, parse build logs |
-| **Connect** | 4 | ANSL/TCP connection to PLC or ARSim, auto-detect |
+| **Connect** | 5 | ANSL/TCP connection to PLC or ARSim, auto-detect, ping, switch target |
 | **Variables** | 4 | Read/write scalars, structs, arrays, batch operations |
-| **Watch** | 5 | Poll variables, export CSV, live web dashboard |
+| **Variable DB** | 3 | SQLite-backed variable index — fast query without PLC round-trip |
+| **Watch** | 6 | Poll variables, list sessions, export CSV, live web dashboard |
 | **Fast Trend** | 3 | High-frequency monitoring (10-100ms) via C# companion + PNG charts |
 | **PLC Info** | 4 | CPU info, task list, module list, error logbook |
 | **Modules** | 3 | Upload/download/compare `.br` module files |
 | **Control** | 3 | Coldstart, warmstart, diagnostics mode (with safety confirmation) |
+| **Workflow** | 2 | One-shot deploy workflow, full health report |
 
 ## Prerequisites
 
@@ -54,8 +56,8 @@ The server auto-detects B&R installation paths. Override with environment variab
 
 ```bash
 # Clone
-git clone https://github.com/googoles/br-automation-pvi-mcp-server.git
-cd br-automation-pvi-mcp-server
+git clone https://github.com/your-username/BnR-MCP-Server.git
+cd BnR-MCP-Server
 
 # Install dependencies
 npm install
@@ -106,6 +108,7 @@ All configuration is optional — sensible defaults are provided.
 | `PVI_TEMP_DIR` | `%TEMP%/pvi-mcp` | Temp directory for PIL scripts |
 | `PVI_WATCH_MAX_SAMPLES` | `3600` | Max samples per watch session |
 | `PVI_COMPANION_EXE` | *(auto-detect)* | Path to `PviCompanion.exe` |
+| `BNR_DB_PATH` | `%TEMP%/pvi-mcp/bnr-mcp.db` | SQLite database path |
 
 ## Total Workflow
 
@@ -123,9 +126,13 @@ The complete development-to-debugging cycle using BnR-MCP-Server:
 │  Install &      Build AS6      Connect to     Read/Write              │
 │  Configure      Project        PLC/ARSim      Variables               │
 │                                                    │                   │
-│                                                    ▼                   │
-│  ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐            │
-│  │8.CONTROL│◀───│7.EXPORT │◀───│ 6.CHART │◀───│ 5.TREND │            │
+│                                          ┌─────────▼─────────┐        │
+│                                          │  5. VAR DATABASE  │        │
+│                                          │  Refresh + Query  │        │
+│                                          └─────────┬─────────┘        │
+│                                                    │                   │
+│  ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌───▼─────┐            │
+│  │9.CONTROL│◀───│8.EXPORT │◀───│ 7.CHART │◀───│ 6.TREND │            │
 │  └─────────┘    └─────────┘    └─────────┘    └─────────┘            │
 │       │              │              │              │                   │
 │       ▼              ▼              ▼              ▼                   │
@@ -183,30 +190,26 @@ Sources → BUILD → Modules (.br) → PACK → Installation Package → TRANSF
 
 ```
 "Connect to my PLC"
-  → pvi_auto_connect     Try ARSim (localhost) first, then PVI_PLC_IP
+  → pvi_ping             Quick TCP probe to check reachability (~2s)
+  → pvi_auto_connect     Try hardware PLC first (if PVI_PLC_IP set), then ARSim
   → pvi_connect          Manual: specify IP address
+  → pvi_switch_target    Switch between hardware PLC and ARSim in one call
   → get_config           Verify paths and connection state
 ```
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│  Connection Flow                                             │
+│  Connection Flow (pvi_auto_connect with PVI_PLC_IP set)      │
 │                                                              │
-│  pvi_auto_connect                                            │
-│       │                                                      │
-│       ├──▶ Try 127.0.0.1:11169 (ARSim) ──▶ Connected?       │
+│       ├──▶ Try PVI_PLC_IP (hardware) ──────▶ Connected?      │
 │       │         │                              │             │
 │       │         │ No                          Yes ──▶ Done   │
 │       │         ▼                                            │
-│       ├──▶ Try PVI_PLC_IP env var ────────▶ Connected?       │
-│       │         │                              │             │
-│       │         │ No                          Yes ──▶ Done   │
-│       │         ▼                                            │
-│       └──▶ Try 192.168.0.10 (default) ───▶ Connected?       │
-│                                                │             │
-│                                    Yes ──▶ Done │             │
+│       └──▶ Try 127.0.0.1:11169 (ARSim) ──▶ Connected?       │
+│                                               │              │
+│                                   Yes ──▶ Done │              │
 │                                                              │
-│  Response: CPU type, AR version, PLC status, serial number   │
+│  Response: CPU type, AR version, PLC status, IP source       │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -214,7 +217,6 @@ Sources → BUILD → Modules (.br) → PACK → Installation Package → TRANSF
 
 ```
 "What is the current temperature?"
-  → pvi_list_variables           List all available variables
   → pvi_read_variable            Read single variable (scalar/struct/array)
   → pvi_write_variable           Write single variable with read-back
   → pvi_write_variables_batch    Write multiple variables at once
@@ -244,7 +246,42 @@ Sources → BUILD → Modules (.br) → PACK → Installation Package → TRANSF
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### Step 5 — Trend (Monitor Over Time)
+### Step 5 — Variable Database (SQLite Index)
+
+Build a local variable index for fast, offline querying without hitting the PLC each time.
+
+```
+"Show me all REAL variables in HMIMain"
+  → pvi_refresh_variables    Fetch variables from PLC → store in SQLite
+  → pvi_query_variables      Fast SQL query (no PLC round-trip)
+  → pvi_db_status            Check DB health and last refresh time
+```
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  Variable Database Workflow                                     │
+│                                                                 │
+│  Once:   pvi_refresh_variables { scope: "all" }                 │
+│              → fetches globals (VariableListGlobal)             │
+│          pvi_refresh_variables { scope: "local",                │
+│                                  task: "HMIMain" }              │
+│              → fetches task-local variables                     │
+│                                                                 │
+│  Anytime (fast):                                                │
+│          pvi_query_variables { namePattern: "Reactor",          │
+│                                dataTypeFilter: ["REAL"],        │
+│                                task: "HMIMain",                 │
+│                                limit: 50 }                      │
+│              → SQL query, returns in <10ms                      │
+│                                                                 │
+│  SQLite DB: %TEMP%/pvi-mcp/bnr-mcp.db (persists across         │
+│             server restarts, overridable via BNR_DB_PATH)       │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+> **Note:** `VariableListAll` from PVITransfer only returns global-scope variables. For task-local variables (e.g. program variables in `Module_0.var`), run `pvi_refresh_variables` with `scope: "local"` and the specific task name.
+
+### Step 6 — Trend (Monitor Over Time)
 
 Two trending engines available — choose based on speed requirements:
 
@@ -256,6 +293,7 @@ Two trending engines available — choose based on speed requirements:
 │  pvi_watch_variables               pvi_fast_watch             │
 │  pvi_get_trend_data                pvi_fast_trend_chart       │
 │  pvi_stop_watch                    pvi_fast_stop              │
+│  pvi_list_watch_sessions                                      │
 │                                                               │
 │  ┌──────────┐  spawn    ┌───────────────┐  persistent conn   │
 │  │ Node.js  │─────────▶ │PVITransfer.exe│ ────▶ PLC          │
@@ -275,7 +313,7 @@ Two trending engines available — choose based on speed requirements:
   → pvi_watch_variables    Start polling
   → (wait 30 seconds)
   → pvi_get_trend_data     Retrieve time-series data
-  → pvi_stop_watch         Stop session
+  → pvi_stop_watch         Stop session (samples persisted to SQLite)
 
 "Fast-trend 4 variables at 100ms"
   → pvi_fast_watch         Start C# companion monitoring
@@ -283,7 +321,9 @@ Two trending engines available — choose based on speed requirements:
   → pvi_fast_stop          Stop session
 ```
 
-### Step 6 — Chart (Visualize)
+> **Session persistence:** When you call `pvi_stop_watch`, all samples are flushed to the SQLite DB. If the server restarts, `pvi_get_trend_data` and `pvi_export_csv` automatically fall back to the DB for stopped sessions. `pvi_list_watch_sessions` shows both active (in-memory) and historical (SQLite) sessions.
+
+### Step 7 — Chart (Visualize)
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -296,7 +336,7 @@ Two trending engines available — choose based on speed requirements:
 │  │  OxyPlot PNG     │    │  │  Chart.js Live View    │  │   │
 │  │  ┌────────────┐  │    │  │  localhost:3333        │  │   │
 │  │  │ ╱╲  ╱╲     │  │    │  │                        │  │   │
-│  │  │╱  ╲╱  ╲╱╲  │  │    │  │  Auto-refresh 2s      │  │   │
+│  │  │╱  ╲╱  ╲╱╲  │  │    │  │  Auto-refresh 1s      │  │   │
 │  │  │          ╲  │  │    │  │  Multi-variable       │  │   │
 │  │  └────────────┘  │    │  └────────────────────────┘  │   │
 │  │  Base64 PNG      │    │  Open in browser             │   │
@@ -306,7 +346,7 @@ Two trending engines available — choose based on speed requirements:
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### Step 7 — Export
+### Step 8 — Export
 
 ```
 "Export the trend data"
@@ -320,7 +360,9 @@ CSV output:
   ...
 ```
 
-### Step 8 — PLC Control & Diagnostics
+> Both `pvi_export_csv` and `pvi_get_trend_data` fall back to SQLite automatically if the session is no longer in memory.
+
+### Step 9 — PLC Control & Diagnostics
 
 ```
 "Check PLC status and restart"
@@ -333,32 +375,7 @@ CSV output:
   → pvi_diagnostics        Enter diagnostics mode
 ```
 
-```
-┌────────────────────────────────────────────────────────────┐
-│  PLC Restart Modes                                        │
-│                                                           │
-│  ┌────────────┐  Retained vars   ┌──────────────────────┐ │
-│  │ WARMSTART  │  preserved ✓     │ Safest — programs    │ │
-│  │            │                  │ restart, data kept   │ │
-│  └────────────┘                  └──────────────────────┘ │
-│                                                           │
-│  ┌────────────┐  Non-retained    ┌──────────────────────┐ │
-│  │ COLDSTART  │  cleared ✗       │ Clean slate — only   │ │
-│  │            │  Retained ✓      │ RETAIN vars survive  │ │
-│  └────────────┘                  └──────────────────────┘ │
-│                                                           │
-│  ┌────────────┐  Tasks stopped   ┌──────────────────────┐ │
-│  │ DIAGNOSTICS│  Modules loaded  │ Debug mode — inspect │ │
-│  │            │                  │ without execution    │ │
-│  └────────────┘                  └──────────────────────┘ │
-│                                                           │
-│  All require { confirm: true } — safety guard             │
-└────────────────────────────────────────────────────────────┘
-```
-
 ### End-to-End Example (Natural Language)
-
-A typical conversation with Claude using all workflow steps:
 
 ```
 You:    "Build ECELL_Base and transfer to ARSim"
@@ -367,23 +384,28 @@ Claude: → build_project (BuildAndTransfer, simulation=true)
         ✓ Transferred to ARSim
 
 You:    "Connect and show me what's running"
-Claude: → pvi_auto_connect → Connected to ARSim (127.0.0.1)
-        → pvi_get_cpu_info → AR V6.10.2, CPU: X20CP1586
-        → pvi_list_tasks   → MainTask, Control, PviTest (3 tasks)
+Claude: → pvi_ping          → reachable (3ms)
+        → pvi_auto_connect  → Connected to hardware PLC (192.168.10.50)
+        → pvi_get_cpu_info  → AR V6.5.1, CPU: 4PPC80.156B-13B
+        → pvi_list_tasks    → 40 tasks running
 
-You:    "Read the sensor temperature"
-Claude: → pvi_read_variable { name: "stSensor", member: "rValue" }
-        → Temperature: 72.5°C
+You:    "Index all HMIMain variables"
+Claude: → pvi_refresh_variables { scope: "local", task: "HMIMain" }
+        ✓ 2121 variables indexed to SQLite
 
-You:    "Watch temperature and pressure for 1 minute"
+You:    "Find all REAL variables related to temperature"
+Claude: → pvi_query_variables { namePattern: "Temp", dataTypeFilter: ["REAL"] }
+        → 12 matches returned instantly (no PLC round-trip)
+
+You:    "Watch temperature and pH for 1 minute"
 Claude: → pvi_watch_variables { variables: [...], intervalMs: 500 }
-        → (collecting 120 samples over 60 seconds...)
+        → (collecting samples over 60 seconds...)
         → pvi_get_trend_data
-        → Temperature: 72.1–73.8°C, Pressure: 1.012–1.015 bar
+        → Temperature: 25.1°C, pH: 6.8
 
-You:    "Export that to CSV and show me a chart"
-Claude: → pvi_export_csv { filePath: "C:/data/trend.csv" }
-        → pvi_dashboard → Open http://localhost:3333
+You:    "Export that to CSV"
+Claude: → pvi_stop_watch  → samples flushed to SQLite
+        → pvi_export_csv  → saved to C:/data/trend.csv
 
 You:    "Warm restart the PLC"
 Claude: → pvi_warmstart { confirm: true }
@@ -392,26 +414,25 @@ Claude: → pvi_warmstart { confirm: true }
 
 ---
 
-## Usage
+## Usage Reference
 
-### Connect to ARSim (Simulator)
-
-```
-pvi_auto_connect     → auto-detects ARSim on localhost
-pvi_connect          → manual: { ipAddress: "127.0.0.1" }
-```
-
-### Connect to Real PLC
+### Connect
 
 ```
+pvi_ping             → { mode: "tcp" }            # fast probe (~2s)
+pvi_auto_connect     → {}                         # auto-detect hardware/ARSim
 pvi_connect          → { ipAddress: "192.168.0.10" }
+pvi_switch_target    → { target: "arsim" }        # or "hardware"
 ```
 
-### Build & Transfer
+### Variable Database
 
 ```
-build_project        → { projectPath: "C:/projects/MyProject.apj", buildMode: "Build" }
-build_project        → { projectPath: "...", buildMode: "BuildAndTransfer", simulation: true }
+pvi_refresh_variables → { scope: "all" }                        # globals
+pvi_refresh_variables → { scope: "local", task: "HMIMain" }     # task-local
+pvi_query_variables   → { namePattern: "Reactor", limit: 50 }
+pvi_query_variables   → { dataTypeFilter: ["REAL", "BOOL"], task: "HMIMain" }
+pvi_db_status         → {}                                       # count + last refresh
 ```
 
 ### Read/Write Variables
@@ -427,17 +448,18 @@ pvi_write_variable   → { name: "gSetpoint", value: "75.5", dataType: "REAL" }
 
 ```
 pvi_watch_variables  → { variables: [...], intervalMs: 500 }
-pvi_get_trend_data   → { watchId: "..." }
+pvi_get_trend_data   → { watchId: "...", lastN: 100 }
 pvi_export_csv       → { watchId: "...", filePath: "C:/data/trend.csv" }
-pvi_dashboard        → { watchId: "..." }   // opens Chart.js dashboard at localhost:3333
-pvi_stop_watch       → { watchId: "..." }
+pvi_list_watch_sessions → {}                      # active + SQLite history
+pvi_stop_watch       → { watchId: "..." }         # flushes to SQLite
+pvi_dashboard        → { watchId: "..." }         # opens Chart.js at localhost:3333
 ```
 
 ### High-Frequency Trending (C# Companion)
 
 ```
 pvi_fast_watch       → { variables: [...], intervalMs: 100 }
-pvi_fast_trend_chart → { watchId: "..." }    // generates PNG chart via OxyPlot
+pvi_fast_trend_chart → { watchId: "..." }         # generates PNG chart via OxyPlot
 pvi_fast_stop        → { watchId: "..." }
 ```
 
@@ -449,7 +471,9 @@ pvi_coldstart        → { confirm: true }
 pvi_diagnostics      → { confirm: true }
 ```
 
-## All 30 Tools
+---
+
+## All 38 Tools
 
 | # | Tool | Category | Description |
 |---|------|----------|-------------|
@@ -459,30 +483,40 @@ pvi_diagnostics      → { confirm: true }
 | 4 | `parse_build_log` | Build | Parse build output into structured errors/warnings |
 | 5 | `pvi_connect` | Connect | Connect to PLC via ANSL/TCP |
 | 6 | `pvi_disconnect` | Connect | Disconnect and clear connection state |
-| 7 | `pvi_auto_connect` | Connect | Auto-detect ARSim or PLC |
-| 8 | `get_config` | Connect | Show current server configuration |
-| 9 | `pvi_read_variable` | Variables | Read scalar, struct member, or array element |
-| 10 | `pvi_write_variable` | Variables | Write a single variable with read-back confirmation |
-| 11 | `pvi_list_variables` | Variables | List all/global/local variables with values |
-| 12 | `pvi_write_variables_batch` | Variables | Write multiple variables in one operation |
-| 13 | `pvi_watch_variables` | Watch | Start polling variables at interval (500ms+) |
-| 14 | `pvi_get_trend_data` | Watch | Get collected time-series data |
-| 15 | `pvi_stop_watch` | Watch | Stop a watch session |
-| 16 | `pvi_export_csv` | Watch | Export trend data to CSV file |
-| 17 | `pvi_dashboard` | Watch | Live web dashboard with Chart.js |
-| 18 | `pvi_fast_watch` | Fast Trend | High-frequency monitoring (10-100ms) via C# companion |
-| 19 | `pvi_fast_trend_chart` | Fast Trend | Generate PNG trend chart via OxyPlot |
-| 20 | `pvi_fast_stop` | Fast Trend | Stop fast watch session |
-| 21 | `pvi_get_cpu_info` | PLC Info | CPU type, AR version, memory, hardware |
-| 22 | `pvi_list_tasks` | PLC Info | List all running tasks |
-| 23 | `pvi_list_modules` | PLC Info | List all modules (system + application) |
-| 24 | `pvi_read_error_log` | PLC Info | Read PLC error logbook |
-| 25 | `pvi_download_module` | Modules | Transfer `.br` file PC → PLC |
-| 26 | `pvi_upload_module` | Modules | Transfer module PLC → PC |
-| 27 | `pvi_check_module` | Modules | Compare local vs PLC module version |
-| 28 | `pvi_coldstart` | Control | Cold restart (clears non-retained variables) |
-| 29 | `pvi_warmstart` | Control | Warm restart (preserves retained variables) |
-| 30 | `pvi_diagnostics` | Control | Enter diagnostics mode (stops tasks) |
+| 7 | `pvi_auto_connect` | Connect | Auto-detect hardware PLC (PVI_PLC_IP) or ARSim |
+| 8 | `pvi_ping` | Connect | TCP or full PVI reachability check |
+| 9 | `pvi_switch_target` | Connect | Switch between hardware PLC and ARSim in one call |
+| 10 | `get_config` | Connect | Show current server configuration and companion status |
+| 11 | `pvi_read_variable` | Variables | Read scalar, struct member, or array element |
+| 12 | `pvi_write_variable` | Variables | Write a single variable with read-back confirmation |
+| 13 | `pvi_list_variables` | Variables | List all/global/local variables with values (PLC round-trip) |
+| 14 | `pvi_write_variables_batch` | Variables | Write multiple variables in one operation |
+| 15 | `pvi_refresh_variables` | Variable DB | Fetch variables from PLC and store in SQLite |
+| 16 | `pvi_query_variables` | Variable DB | Fast SQL query against local variable index |
+| 17 | `pvi_db_status` | Variable DB | Show DB path, variable count, last refresh time |
+| 18 | `pvi_watch_variables` | Watch | Start polling variables at interval (500ms+) |
+| 19 | `pvi_get_trend_data` | Watch | Get collected time-series data (in-memory or SQLite fallback) |
+| 20 | `pvi_stop_watch` | Watch | Stop a watch session and flush samples to SQLite |
+| 21 | `pvi_list_watch_sessions` | Watch | List all sessions — active (memory) + historical (SQLite) |
+| 22 | `pvi_export_csv` | Watch | Export trend data to CSV file (in-memory or SQLite fallback) |
+| 23 | `pvi_dashboard` | Watch | Live web dashboard with Chart.js (auto-refresh 1s) |
+| 24 | `pvi_fast_watch` | Fast Trend | High-frequency monitoring (10-100ms) via C# companion |
+| 25 | `pvi_fast_trend_chart` | Fast Trend | Generate PNG trend chart via OxyPlot |
+| 26 | `pvi_fast_stop` | Fast Trend | Stop fast watch session |
+| 27 | `pvi_get_cpu_info` | PLC Info | CPU type, AR version, memory, hardware |
+| 28 | `pvi_list_tasks` | PLC Info | List all running tasks |
+| 29 | `pvi_list_modules` | PLC Info | List all modules (system + application) |
+| 30 | `pvi_read_error_log` | PLC Info | Read PLC error logbook |
+| 31 | `pvi_download_module` | Modules | Transfer `.br` file PC → PLC |
+| 32 | `pvi_upload_module` | Modules | Transfer module PLC → PC |
+| 33 | `pvi_check_module` | Modules | Compare local vs PLC module version |
+| 34 | `pvi_coldstart` | Control | Cold restart (clears non-retained variables) |
+| 35 | `pvi_warmstart` | Control | Warm restart (preserves retained variables) |
+| 36 | `pvi_diagnostics` | Control | Enter diagnostics mode (stops tasks) |
+| 37 | `pvi_deploy_workflow` | Workflow | Build + transfer + connect in one call |
+| 38 | `pvi_health_report` | Workflow | Full PLC health check (CPU, tasks, modules, errors) |
+
+---
 
 ## Architecture
 
@@ -494,20 +528,23 @@ pvi_diagnostics      → { confirm: true }
 ┌──────────────────▼──────────────────────────────────┐
 │  BnR-MCP-Server  (Node.js / TypeScript)             │
 │                                                     │
-│  ┌─────────┐ ┌──────────┐ ┌───────┐ ┌───────────┐  │
-│  │ Build   │ │Variables │ │Watch  │ │ Control   │  │
-│  │ tools   │ │ tools    │ │tools  │ │ tools     │  │
-│  └────┬────┘ └────┬─────┘ └───┬───┘ └─────┬─────┘  │
-│       │           │           │            │        │
-│  ┌────▼───────────▼───────────▼────────────▼─────┐  │
-│  │  PIL Generator → PVITransfer.exe → Parser     │  │
-│  └───────────────────────────────────────────────┘  │
-│       │                                             │
-│  ┌────▼──────────────────────────┐                  │
-│  │  C# Companion (optional)     │                  │
-│  │  PviCompanion.exe (x86)      │                  │
-│  │  BR.AN.PviServices + OxyPlot │                  │
-│  └──────────────────────────────┘                  │
+│  ┌────────┐ ┌──────────┐ ┌───────┐ ┌───────────┐   │
+│  │ Build  │ │Variables │ │Watch  │ │ Control   │   │
+│  │ tools  │ │ tools    │ │tools  │ │ tools     │   │
+│  └───┬────┘ └────┬─────┘ └───┬───┘ └─────┬─────┘   │
+│      │           │           │            │         │
+│  ┌───▼───────────▼───────────▼────────────▼──────┐  │
+│  │  PIL Generator → PVITransfer.exe → Parser    │  │
+│  └──────────────────────────────────────────────┘  │
+│      │                                             │
+│  ┌───▼──────────────────────┐  ┌────────────────┐  │
+│  │  SQLite DB (bnr-mcp.db) │  │ C# Companion   │  │
+│  │  • pvi_variables         │  │ (optional)     │  │
+│  │  • watch_sessions        │  │ PviCompanion   │  │
+│  │  • trend_samples         │  │ .exe (x86)     │  │
+│  └──────────────────────────┘  │ PVIServices +  │  │
+│                                │ OxyPlot        │  │
+│                                └────────────────┘  │
 └──────────────────┬──────────────────────────────────┘
                    │ ANSL/TCP (port 11169)
 ┌──────────────────▼──────────────────────────────────┐
@@ -515,36 +552,18 @@ pvi_diagnostics      → { confirm: true }
 └─────────────────────────────────────────────────────┘
 ```
 
-## ⚠️ Warnings & Dangers
+### SQLite Database Schema
 
-**Read carefully before use. This software interacts directly with industrial control systems.**
+```sql
+-- Variable index (populated by pvi_refresh_variables)
+pvi_variables (id, name, task, scope, data_type, size, last_value, updated_at)
 
-### Risk of Physical Damage and Injury
+-- Watch session metadata (written on start/stop)
+watch_sessions (id, variables, interval_ms, max_samples, started_at, stopped_at)
 
-- This server can **start, stop, and restart PLCs** that may be controlling physical machinery, motors, actuators, or other industrial equipment.
-- Executing `pvi_coldstart`, `pvi_warmstart`, or `pvi_diagnostics` will **immediately halt all running programs** on the target PLC.
-- Stopping a PLC connected to active equipment (conveyors, presses, robots, HVAC, pumps, etc.) can result in **equipment damage, process failures, or personal injury**.
-- **Never use this tool on a PLC connected to live production equipment** without first ensuring the physical process is in a safe, stopped state and that all personnel are clear of the machinery.
-
-### Risk of Data Loss
-
-- A **coldstart** clears all non-retained variables. Any unsaved runtime state will be **permanently lost**.
-- Transferring a program to a running PLC will **overwrite the existing program**. Always maintain a backup of your project before transferring.
-
-### Network and Unauthorized Access
-
-- This server communicates with PLCs over the network. Exposing it without authentication on an accessible network may allow **unauthorized parties to control your PLC**.
-- Restrict access to trusted hosts only. **Do not expose this server to the public internet.**
-
-### AI Decision-Making Risks
-
-- This server is designed to be called by AI assistants. **AI models can make mistakes**, misinterpret instructions, or take unintended actions.
-- Always supervise AI operations on real hardware. Do not rely on AI autonomy for safety-critical systems.
-- Destructive commands (`coldstart`, `warmstart`, program transfer) require `confirm: true` as a safety guard — but **this is not a substitute for human oversight**.
-
-### No Warranty
-
-This software is provided "as is" without warranty of any kind. The authors are **not liable** for any damages, equipment failures, data loss, or injuries resulting from its use. See [LICENSE](LICENSE) for full terms.
+-- Trend samples (flushed from memory on pvi_stop_watch)
+trend_samples (id, session_id, ts, sample_values)
+```
 
 ---
 
@@ -555,6 +574,7 @@ This software is provided "as is" without warranty of any kind. The authors are 
 - **ReadVariable file output** can return empty for some data types — use `pvi_list_variables` as fallback
 - **Module download on ARSim** fails with PVI Error #11156 — use `build_project` with `BuildAndTransfer` mode instead
 - **PIL script execution** is sequential — each tool call spawns a new `PVITransfer.exe` process
+- **VariableListAll scope** — returns global-scope variables only; use `scope: "local"` with a task name for program-local variables
 
 ### C# Companion (Fast Trending)
 - **Windows-only** — `BR.AN.PviServices.dll` is a Windows x86 assembly
@@ -569,27 +589,33 @@ This software is provided "as is" without warranty of any kind. The authors are 
 
 ### General
 - **Single connection** — one PLC connection at a time
-- **No OPC UA** — communication is via PVI/ANSL only (OPC UA planned for future)
+- **No OPC UA** — communication is via PVI/ANSL only
 - **No real-time guarantees** — trending timestamps are approximate (depends on OS scheduling)
 - **Temp files** — PIL scripts and output files are created in `PVI_TEMP_DIR` and cleaned up after use
+
+---
 
 ## Project Structure
 
 ```
 BnR-MCP-Server/
 ├── src/
-│   ├── index.ts                 # MCP server entry — 30 tools registered
+│   ├── index.ts                 # MCP server entry — 38 tools registered
 │   ├── tools/
 │   │   ├── build.ts             # build_project, list_projects, get_project_info, parse_build_log
-│   │   ├── connect.ts           # pvi_connect, pvi_disconnect, pvi_auto_connect, get_config
+│   │   ├── connect.ts           # pvi_connect, pvi_disconnect, pvi_auto_connect, pvi_ping,
+│   │   │                        #   pvi_switch_target, get_config
 │   │   ├── control.ts           # pvi_coldstart, pvi_warmstart, pvi_diagnostics
 │   │   ├── logs.ts              # pvi_read_error_log
 │   │   ├── modules.ts           # pvi_download/upload/check_module
 │   │   ├── plcinfo.ts           # pvi_get_cpu_info, pvi_list_tasks, pvi_list_modules
 │   │   ├── projects.ts          # Project scanning utilities
 │   │   ├── trending.ts          # pvi_fast_watch, pvi_fast_trend_chart, pvi_fast_stop
+│   │   ├── vardb.ts             # pvi_refresh_variables, pvi_query_variables, pvi_db_status
 │   │   ├── variables.ts         # pvi_read/write/list_variables, pvi_write_variables_batch
-│   │   └── watch.ts             # pvi_watch/get_trend/stop_watch, pvi_export_csv, pvi_dashboard
+│   │   ├── watch.ts             # pvi_watch/get_trend/stop/list_sessions, pvi_export_csv,
+│   │   │                        #   pvi_dashboard
+│   │   └── workflow.ts          # pvi_deploy_workflow, pvi_health_report
 │   ├── types/
 │   │   ├── build.ts             # Build-related type definitions
 │   │   └── pvi.ts               # PVI-related type definitions
@@ -599,9 +625,11 @@ BnR-MCP-Server/
 │       ├── companion.ts         # C# companion process manager
 │       ├── config.ts            # Environment config + auto-detection
 │       ├── connection-state.ts  # Global PLC connection state
+│       ├── db.ts                # SQLite helpers (variables, watch sessions, trend samples)
 │       ├── parsers.ts           # PVITransfer output parsers
 │       ├── pil-generator.ts     # PIL script generator
 │       ├── pvi-runner.ts        # PVITransfer.exe executor
+│       ├── tool-helpers.ts      # Shared helpers (notConnectedError, etc.)
 │       └── trend-buffer.ts      # In-memory trend data buffer
 ├── companion/
 │   ├── PviCompanion.csproj      # .NET Framework 4.8.1 (x86)
@@ -609,10 +637,10 @@ BnR-MCP-Server/
 │   ├── PviClient.cs             # PVIServices wrapper
 │   └── ChartGenerator.cs        # OxyPlot PNG chart generation
 ├── package.json
-├── tsconfig.json
-└── .claude-plugin/
-    └── plugin.json              # Claude plugin manifest
+└── tsconfig.json
 ```
+
+---
 
 ## Development
 
@@ -632,8 +660,6 @@ npm start
 # 3. Transfer project: Online → Transfer to target
 # 4. The MCP server will auto-detect ARSim on localhost
 ```
-
-
 
 ## License
 

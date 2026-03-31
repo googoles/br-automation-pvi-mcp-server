@@ -8,17 +8,12 @@ dist/
 companion/bin/
 companion/obj/
 
-# Logs and temp files
+# Temp files
 *.tmp
 *.log
-npm-debug.log*
 
 # PVI temp files
 pvi-mcp/
-temp/
-
-# TypeScript
-*.tsbuildinfo
 
 # OS
 Thumbs.db
