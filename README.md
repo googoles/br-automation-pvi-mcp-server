@@ -1,8 +1,29 @@
-# BnR-MCP-Server
+# B&R Automation Studio & PVI MCP Server (`br-automation-pvi-mcp-server`)
 
-Unified MCP (Model Context Protocol) server for B&R Automation Studio — build projects, connect to PLCs, read/write variables, trend data, generate charts, and query a local variable database, all from Claude or any MCP-compatible AI assistant.
+[![MCP](https://img.shields.io/badge/MCP-38_Tools-blue)](https://modelcontextprotocol.io)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6)](https://www.typescriptlang.org/)
+[![.NET Framework](https://img.shields.io/badge/.NET_Framework-4.8.1_(x86)-512BD4)](https://dotnet.microsoft.com/)
+[![SQLite](https://img.shields.io/badge/SQLite-Variable_Index-003B57)](https://www.sqlite.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**38 tools** | TypeScript + C# companion | SQLite variable index | MIT License
+Unified **Model Context Protocol (MCP) Server & Verifiable Agent Harness** for **B&R Automation Studio** and **PVI (Process Visualization Interface)** — enabling AI coding agents (OpenAI Codex, Claude Code, Cursor) to deterministically inspect PLC projects, compile IEC 61131-3 / ANSI C / C++ configurations, index process variables in SQLite, stream high-frequency telemetry (`10–100ms`), and execute safety-gated runtime operations against ArSim or live B&R PLCs.
+
+---
+
+## Why This Exists: Verifiable Agent Harness for Industrial Control
+
+Generic LLM coding assistants struggle in industrial automation because PLC projects rely on proprietary XML hardware topologies (`.apj`, `.pkg`, `.var`, `.typ`), strict cyclic task timing, and live hardware targets where an unverified write or state change is unacceptable.
+
+This repository implements a **Task – Proof – Check** agent harness across **38 structured MCP tools**:
+
+1. **Deterministic Build & Compiler Grounding (`Task`)**: Wraps `BR.AS.Build.exe` and project metadata parsers so the agent inspects real task/hardware trees and parses structured compiler diagnostics (`error` / `warning` / file / line) rather than guessing project layouts.
+2. **Dual-Engine Runtime Bridge (`Proof`)**: Combines `PVITransfer.exe` (PIL scripting) with a dedicated x86 `.NET Framework 4.8.1` companion process (`PviCompanion.exe` wrapping `BR.AN.PviServices.dll` over JSON IPC) and a local **SQLite variable index** for sub-millisecond symbol lookup and `10–100ms` real-time trending with automated PNG chart generation.
+3. **Explicit Safety Gating & Verification Loops (`Check`)**: Enforces a strict **Guard Layer** on state-mutating operations. Destructive PLC commands (`pvi_coldstart`, `pvi_warmstart`, `pvi_diagnostics`) require an explicit `confirm: true` contract, and deployment workflows verify target state (`RUN`), module versions, and error logbooks before completion.
+
+> **Companion Repositories:**
+> - [`BnRClaudePlugin`](https://github.com/controlguy-ys/BnRClaudePlugin) — Lightweight 5-tool Claude Code plugin for offline Automation Studio project inspection and `ASBuild.exe` compilation.
+> - [`automation-engineering-with-codex`](https://github.com/controlguy-ys/automation-engineering-with-codex) — Reference architecture and playbooks for applying OpenAI Codex & verifiable agent harnesses to industrial automation engineering.
+> - [`OpenDigitalTwin`](https://github.com/controlguy-ys/OpenDigitalTwin) — Browser-based 3D multi-robot digital twin with an integrated OPC UA Server/Client/Bridge gateway.
 
 ---
 
@@ -10,7 +31,7 @@ Unified MCP (Model Context Protocol) server for B&R Automation Studio — build 
 
 | Category | Tools | Description |
 |----------|-------|-------------|
-| **Build** | 4 | Build AS6 projects, transfer to target, parse build logs |
+| **Build** | 4 | Build AS4/AS6 projects, transfer to target, parse compiler build logs |
 | **Connect** | 5 | ANSL/TCP connection to PLC or ARSim, auto-detect, ping, switch target |
 | **Variables** | 4 | Read/write scalars, structs, arrays, batch operations |
 | **Variable DB** | 3 | SQLite-backed variable index — fast query without PLC round-trip |
@@ -27,8 +48,8 @@ Unified MCP (Model Context Protocol) server for B&R Automation Studio — build 
 
 | Dependency | Version | Purpose |
 |------------|---------|---------|
-| **B&R Automation Studio 6** | AS6 | Provides `BR.AS.Build.exe` and `PVITransfer.exe` |
-| **B&R PVI 6** | PVI 6.x | PLC communication runtime (installed with AS6) |
+| **B&R Automation Studio** | AS4 / AS6 | Provides `BR.AS.Build.exe` and `PVITransfer.exe` |
+| **B&R PVI** | PVI 4.x / 6.x | PLC communication runtime (installed with Automation Studio) |
 | **Node.js** | 18+ | MCP server runtime |
 | **npm** | 9+ | Package manager |
 
@@ -56,8 +77,8 @@ The server auto-detects B&R installation paths. Override with environment variab
 
 ```bash
 # Clone
-git clone https://github.com/your-username/BnR-MCP-Server.git
-cd BnR-MCP-Server
+git clone https://github.com/controlguy-ys/br-automation-pvi-mcp-server.git
+cd br-automation-pvi-mcp-server
 
 # Install dependencies
 npm install
@@ -73,16 +94,16 @@ dotnet build companion/PviCompanion.csproj -c Release
 
 ## Configuration
 
-### Claude Desktop / Claude Code
+### Claude Desktop / Claude Code / Codex MCP
 
-Add to your MCP settings (`claude_desktop_config.json` or Claude Code settings):
+Add to your MCP settings (`claude_desktop_config.json` or MCP client configuration):
 
 ```json
 {
   "mcpServers": {
     "bnr": {
       "command": "node",
-      "args": ["C:/path/to/BnR-MCP-Server/dist/index.js"],
+      "args": ["C:/path/to/br-automation-pvi-mcp-server/dist/index.js"],
       "env": {
         "PVI_PLC_IP": "192.168.0.10",
         "BR_PROJECTS_ROOT": "C:/Users/you/projects"
